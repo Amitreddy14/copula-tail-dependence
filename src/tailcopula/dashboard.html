@@ -1,0 +1,456 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Do stocks crash together? Gaussian and t copulas</title>
+<style>
+:root {
+  color-scheme: light;
+  --page: #f6f6f4; --surface: #ffffff; --ink: #191919; --muted: #666666; --rule: #e2e2de;
+  --s1: #257de0; --s2: #f47230; --neg: #dc3c3d; --mid: #efefef;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --page: #111111; --surface: #191919; --ink: #efefef; --muted: #9c9c9c; --rule: #333333;
+    --s1: #338ced; --s2: #e76624; --neg: #eb6263; --mid: #383838;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page); color: var(--ink);
+  font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+main { max-width: 1040px; margin: 0 auto; padding: 32px 16px 56px; }
+h1 { font-size: 1.6rem; line-height: 1.2; margin: 0 0 4px; }
+h2 { font-size: 1.1rem; margin: 0 0 4px; }
+h3 { font-size: .95rem; margin: 16px 0 6px; }
+p { margin: 0 0 12px; max-width: 72ch; }
+a { color: inherit; }
+.muted { color: var(--muted); font-size: .9rem; }
+.controls { display: flex; flex-wrap: wrap; gap: 16px; margin: 12px 0; }
+label { font-size: .9rem; color: var(--muted); }
+select { font: inherit; color: var(--ink); background: var(--surface); margin-left: 6px;
+  border: 1px solid var(--rule); border-radius: 6px; padding: 6px 8px; max-width: 100%; }
+section { background: var(--surface); border: 1px solid var(--rule); border-radius: 8px;
+  padding: 20px; margin: 16px 0; }
+.legend { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: .9rem; margin: 8px 0; align-items: center; }
+.key { display: inline-block; width: 18px; height: 0; border-top: 2px solid; margin-right: 6px;
+  vertical-align: middle; }
+.ramp { display: inline-block; width: 160px; height: 10px; border: 1px solid var(--rule); margin: 0 6px;
+  vertical-align: middle; }
+.scroll { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-size: .92rem; font-variant-numeric: tabular-nums; }
+th, td { text-align: right; padding: 7px 10px; border-bottom: 1px solid var(--rule); white-space: nowrap; }
+th { font-weight: 600; color: var(--muted); vertical-align: bottom; white-space: normal; }
+th:first-child, td:first-child { text-align: left; padding-left: 0; }
+tr.own td { font-weight: 650; }
+.plot { position: relative; }
+svg { display: block; width: 100%; }
+.chart { height: 300px; touch-action: pan-y; }
+svg text { fill: var(--muted); font-size: 12px; }
+svg:focus-visible, select:focus-visible { outline: 2px solid var(--s1); outline-offset: 2px; }
+.panels { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px; }
+@media (max-width: 720px) { .panels { grid-template-columns: 1fr; } }
+.panels h3 { margin: 0 0 2px; }
+.panels canvas { width: 100%; aspect-ratio: 1; display: block; border: 1px solid var(--rule); }
+.tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px 20px; margin: 12px 0; }
+.tiles b { display: block; font-size: 1.9rem; line-height: 1.2; font-weight: 650; }
+.tiles div { border-top: 3px solid var(--c); padding-top: 8px; font-size: .9rem; color: var(--muted); }
+.tiles b { color: var(--ink); }
+button { font: inherit; color: var(--ink); background: var(--surface); border: 1px solid var(--rule);
+  border-radius: 6px; padding: 6px 12px; cursor: pointer; }
+button:focus-visible, summary:focus-visible { outline: 2px solid var(--s1); outline-offset: 2px; }
+.bar { position: sticky; top: 0; z-index: 1; background: var(--page); padding: 10px 0; margin: 0;
+  border-bottom: 1px solid var(--rule); }
+@media (max-width: 720px) { .bar { position: static; } }
+summary { cursor: pointer; font-size: .9rem; color: var(--muted); margin-top: 12px; }
+#map { max-width: 640px; }
+#map rect { cursor: pointer; }
+#tip { position: absolute; z-index: 2; pointer-events: none; background: var(--surface);
+  border: 1px solid var(--rule); border-radius: 6px; padding: 6px 10px; font-size: .85rem; white-space: nowrap; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Do stocks crash together?</h1>
+  <p class="muted" id="intro"></p>
+  <p>Correlation says how two stocks move together on average. A copula keeps only how they are joined, so it
+    can also say how often both fall at once. The Gaussian copula treats joint crashes as near
+    coincidences. The t copula lets extreme days be shared.</p>
+
+  <div class="controls bar">
+    <label>Stock<select id="a"></select></label>
+    <label>with<select id="b"></select></label>
+    <label>A crash is a stock's<select id="q"></select></label>
+    <label>Data<select id="version">
+      <option value="raw">returns as traded</option>
+      <option value="filtered">volatility removed</option>
+    </select></label>
+  </div>
+
+  <section>
+    <h2 id="countTitle"></h2>
+    <div class="tiles" id="tiles"></div>
+    <p id="verdict"></p>
+    <p class="muted" id="versionNote"></p>
+  </section>
+
+  <section>
+    <h2>What the two copulas think a crash looks like</h2>
+    <p class="muted">Each dot is one day, placed by rank: far left is the first stock's worst day, the bottom
+      is the second stock's worst day. The shaded corner is a joint crash. The simulated panels have as many
+      days as the real one.</p>
+    <div class="controls">
+      <label>Show<select id="zoom"><option value="0.1">worst 10% of days</option><option value="1">every day</option></select></label>
+      <button id="again" type="button">Simulate again</button>
+    </div>
+    <div class="panels" id="panels"></div>
+  </section>
+
+  <section>
+    <h2>If one crashes, does the other?</h2>
+    <p class="muted" id="curveNote"></p>
+    <div class="legend" id="curveLegend"></div>
+    <svg class="chart" id="curve" tabindex="0" role="img" aria-label="Chance that one stock crashes given the other does, by crash size"></svg>
+    <details><summary>Show as a table</summary><div class="scroll"><table id="curveTable"></table></div></details>
+  </section>
+
+  <section>
+    <h2>Test on days the copulas had not seen</h2>
+    <p id="testVerdict"></p>
+    <div class="scroll"><table id="test"></table></div>
+    <p class="muted" style="margin-top:12px" id="testNote"></p>
+    <h3>Joint crashes each year for the chosen pair</h3>
+    <div class="legend" id="yearLegend"></div>
+    <svg class="chart" id="years" role="img" aria-label="Joint crashes each year against expectations"></svg>
+    <p class="muted" style="margin-top:12px">Neither copula says when a crash year is coming. A copula describes how
+      stocks are joined; the timing needs a volatility model.</p>
+  </section>
+
+  <section>
+    <h2>Tail dependence over time</h2>
+    <p class="muted">The limit of the chart above: the chance that one stock crashes given that the other
+      does, as crashes become ever rarer. Refitted each quarter on the five years before. For a Gaussian copula it is
+      always zero, whatever the correlation.</p>
+    <div class="legend" id="rollLegend"></div>
+    <svg class="chart" id="roll" tabindex="0" role="img" aria-label="Tail dependence over time"></svg>
+  </section>
+
+  <section>
+    <h2>Tail dependence of every pair</h2>
+    <p class="muted">From the t copula fitted to all days. Darker means more likely to crash together.
+      Select a square to load that pair.</p>
+    <div class="scroll"><svg id="map" role="group" aria-label="Tail dependence of every pair"></svg></div>
+  </section>
+
+  <p class="muted">Educational project, not investment advice. Prices come from Yahoo Finance.
+    <a href="results.json">Download every number as JSON</a>.</p>
+</main>
+<div id="tip" hidden></div>
+<script id="data" type="application/json">__DATA__</script>
+<script>
+const D = JSON.parse(document.getElementById("data").textContent);
+const $ = id => document.getElementById(id);
+const LEVELS = D.settings.levels, CURVE = D.settings.curve, N = D.stocks.length;
+const NAME = Object.fromEntries(D.stocks.map(s => [s.symbol, s.name]));
+const SERIES = [["observed", "What happened", "--ink"], ["gaussian", "Gaussian copula", "--s2"], ["t", "t copula", "--s1"]];
+const pct = (v, d = 0) => (100 * v).toFixed(d) + "%";
+const one = v => v < 100 ? v.toFixed(1) : Math.round(v).toLocaleString("en-US");
+const whole = v => Math.round(v).toLocaleString("en-US");
+const p = v => v < 0.001 ? "p < 0.001" : "p = " + v.toFixed(3);
+const day = s => new Date(s + "T00:00Z").toLocaleDateString("en-GB",
+  { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+const rgb = hex => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16));
+const mix = (a, b, t) => a.map((v, i) => Math.round(v + (b[i] - v) * t));
+const node = (tag, text) => { const e = document.createElement(tag); if (text !== undefined) e.textContent = text; return e; };
+const svgNode = (parent, name, attrs, text) => {
+  const e = document.createElementNS("http://www.w3.org/2000/svg", name);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  if (text !== undefined) e.textContent = text;
+  return parent.appendChild(e);
+};
+function fill(table, head, rows) {
+  const line = (cells, tag) => { const tr = node("tr"); tr.append(...cells.map(c => node(tag, c))); return tr; };
+  const thead = node("thead"), tbody = node("tbody");
+  thead.append(line(head, "th")); tbody.append(...rows.map(r => line(r, "td")));
+  table.replaceChildren(thead, tbody);
+}
+function tipAt(e, lines) {
+  const tip = $("tip");
+  tip.replaceChildren(...lines.map(l => typeof l === "string" ? node("div", l) : l));
+  tip.hidden = false;
+  const x = e.pageX + 14, room = document.documentElement.clientWidth;
+  tip.style.left = Math.max(4, x + tip.offsetWidth > room ? e.pageX - 14 - tip.offsetWidth : x) + "px";
+  tip.style.top = e.pageY + 14 + "px";
+}
+const hideTip = () => { $("tip").hidden = true; };
+const keyRow = (color, value, label) => {
+  const row = node("div"), key = node("i"); key.className = "key"; key.style.borderColor = `var(${color})`;
+  row.append(key, node("b", value), " " + label); return row;
+};
+const legend = (box, items) => box.replaceChildren(...items.map(([label, color, band]) => {
+  const s = node("span"), i = node("i"); i.className = "key"; i.style.borderColor = `var(${color})`;
+  if (band) { i.style.borderTopWidth = "10px"; i.style.opacity = .15; }
+  s.append(i, label); return s;
+}));
+
+// State ---------------------------------------------------------------------------------------
+const V = () => D.versions[$("version").value];
+const order = s => D.stocks.findIndex(x => x.symbol === s);
+const pairKey = (a, b) => order(a) < order(b) ? `${a}-${b}` : `${b}-${a}`;
+const pair = () => V().pairs[pairKey($("a").value, $("b").value)];
+const level = () => $("q").value;
+const size = q => `worst ${pct(+q)} of days`;
+
+function counts() {
+  const s = pair(), c = s.counts[level()], a = $("a").value, b = $("b").value;
+  $("countTitle").textContent = `Days when ${NAME[a]} and ${NAME[b]} both crashed`;
+  const wait = y => y < 1 ? `once every ${(y * 12).toFixed(1)} months` : `once every ${y.toFixed(1)} years`;
+  $("tiles").replaceChildren(...[
+    ["--ink", whole(c.both), `days it happened, out of ${whole(s.days)}`],
+    ["--s2", one(c.gaussian), `days expected by the Gaussian copula, ${wait(c.gaussian_years)}`],
+    ["--s1", one(c.t), `days expected by the t copula, ${wait(c.t_years)}`],
+  ].map(([color, value, label]) => {
+    const d = node("div"); d.style.setProperty("--c", `var(${color})`); d.append(node("b", value), label); return d;
+  }));
+  const miss = c.both - c.gaussian, near = Math.abs(c.t - c.both) < Math.abs(miss) ? "The t copula is closer" : "The Gaussian copula is closer";
+  $("verdict").textContent = `${near}. The fitted correlation is ${s.rho_gaussian.toFixed(2)} for the Gaussian and ` +
+    `${s.rho_t.toFixed(2)} for the t, so the gap comes from the t copula's ${s.nu.toFixed(1)} degrees of freedom: ` +
+    `the fewer there are, the more often extreme days are shared. Both stocks had one of their best days together ` +
+    `${whole(c.both_up)} times. Both copulas expect as many joint booms as joint crashes.`;
+  $("versionNote").textContent = $("version").value === "raw"
+    ? "Returns as traded: bad days bunch up in turbulent months, which itself makes stocks crash together. Switch the data to “volatility removed” to take that out."
+    : "Volatility removed: each return is divided by the volatility expected the evening before, so a crash means a day that was bad even for its time.";
+}
+
+// Rank squares --------------------------------------------------------------------------------
+const cache = {};
+function ranks(symbol) {
+  const key = $("version").value + symbol;
+  if (!cache[key]) {
+    const bytes = Uint8Array.from(atob(V().ranks[symbol]), c => c.charCodeAt(0)), view = new DataView(bytes.buffer);
+    cache[key] = Float64Array.from({ length: bytes.length / 2 }, (_, i) => view.getUint16(2 * i, true));
+    const n = cache[key].length; cache[key] = cache[key].map(r => r / (n + 1));
+  }
+  return cache[key];
+}
+let seed = 1;
+function generator(state) {
+  const uniform = () => {
+    state = state + 0x6D2B79F5 | 0;
+    let t = Math.imul(state ^ state >>> 15, 1 | state);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  };
+  const normal = () => Math.sqrt(-2 * Math.log(1 - uniform())) * Math.cos(2 * Math.PI * uniform());
+  const gamma = k => { // Marsaglia and Tsang, for k >= 1/3 through the boost below
+    if (k < 1) return gamma(k + 1) * Math.pow(1 - uniform(), 1 / k);
+    const d = k - 1 / 3, c = 1 / Math.sqrt(9 * d);
+    for (;;) {
+      const x = normal(), v = Math.pow(1 + c * x, 3);
+      if (v > 0 && Math.log(1 - uniform()) < x * x / 2 + d - d * v + d * Math.log(v)) return d * v;
+    }
+  };
+  return { normal, gamma };
+}
+function toRanks(values) {
+  const n = values.length, out = new Float64Array(n);
+  Array.from(values.keys()).sort((i, j) => values[i] - values[j]).forEach((i, r) => { out[i] = (r + 1) / (n + 1); });
+  return out;
+}
+function simulate(n, rho, nu, salt) {
+  const g = generator(seed * 1000 + salt), x = new Float64Array(n), y = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    const shock = nu ? Math.sqrt(nu / (2 * g.gamma(nu / 2))) : 1, a = g.normal();
+    x[i] = a * shock; y[i] = (rho * a + Math.sqrt(1 - rho * rho) * g.normal()) * shock;
+  }
+  return [toRanks(x), toRanks(y)];
+}
+function square(title, color, [x, y], note) {
+  const box = node("div"), canvas = node("canvas"), q = +level(), zoom = +$("zoom").value, px = 560;
+  canvas.width = canvas.height = px;
+  const g = canvas.getContext("2d"), at = v => v / zoom * px;
+  g.fillStyle = css("--mid"); g.fillRect(0, px - at(q), at(q), at(q));
+  let both = 0;
+  const r = zoom < 1 ? 4 : 2;
+  for (const crash of [false, true]) {
+    g.fillStyle = crash ? css(color) : css("--muted"); g.globalAlpha = crash ? 1 : zoom < 1 ? .45 : .3;
+    for (let i = 0; i < x.length; i++) {
+      if (x[i] > zoom || y[i] > zoom || (x[i] <= q && y[i] <= q) !== crash) continue;
+      if (crash) both++;
+      g.beginPath(); g.arc(at(x[i]), px - at(y[i]), crash ? r + 1 : r, 0, 7); g.fill();
+    }
+  }
+  canvas.setAttribute("role", "img"); canvas.setAttribute("aria-label", `${title}: ${both} joint crashes`);
+  const caption = node("p", `${both} joint crashes${note}`); caption.className = "muted"; caption.style.margin = "6px 0 0";
+  box.append(node("h3", title), canvas, caption); return box;
+}
+function squares() {
+  const s = pair(), c = s.counts[level()], n = s.days;
+  $("panels").replaceChildren(
+    square("What happened", "--ink", [ranks($("a").value), ranks($("b").value)], ""),
+    square("Simulated Gaussian copula", "--s2", simulate(n, s.rho_gaussian, 0, 1), ` in this draw, ${one(c.gaussian)} on average`),
+    square("Simulated t copula", "--s1", simulate(n, s.rho_t, s.nu, 2), ` in this draw, ${one(c.t)} on average`));
+}
+
+// Line charts ---------------------------------------------------------------------------------
+const views = {};
+function lineChart(id, { n, x, top, lines, band, xticks, tip }) {
+  const svg = $(id), W = svg.clientWidth || 900, H = 300, L = 44, R = 12, T = 10, B = 40;
+  const px = i => L + x(i) * (W - L - R), py = v => T + (1 - v / top) * (H - T - B);
+  svg.replaceChildren(); svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  for (let v = 0; v <= top + 1e-9; v += .2) {
+    svgNode(svg, "line", { x1: L, x2: W - R, y1: py(v), y2: py(v), stroke: "var(--rule)" });
+    svgNode(svg, "text", { x: L - 6, y: py(v) + 4, "text-anchor": "end" }, pct(v));
+  }
+  for (const [f, label] of xticks)
+    svgNode(svg, "text", { x: L + f * (W - L - R), y: H - B + 18, "text-anchor": f < .03 ? "start" : f > .97 ? "end" : "middle" }, label);
+  const path = vs => vs.map((v, i) => px(i).toFixed(1) + " " + py(Math.min(top, v)).toFixed(1)).join("L");
+  if (band) svgNode(svg, "path", { fill: "var(--ink)", "fill-opacity": .12,
+    d: "M" + path(band[1]) + "L" + path(band[0]).split("L").reverse().join("L") + "Z" });
+  for (const [values, color] of lines)
+    svgNode(svg, "path", { d: "M" + path(values), fill: "none", stroke: `var(${color})`, "stroke-width": 2, "stroke-linejoin": "round" });
+  const hair = svgNode(svg, "line", { y1: T, y2: H - B, stroke: "var(--muted)", visibility: "hidden" });
+  views[id] = { svg, n, px, hair, tip, i: views[id] ? views[id].i : n - 1, W };
+}
+function show(id, i, e) {
+  const v = views[id]; v.i = i = Math.max(0, Math.min(v.n - 1, i));
+  for (const k of ["x1", "x2"]) v.hair.setAttribute(k, v.px(i));
+  v.hair.setAttribute("visibility", "visible");
+  const b = v.svg.getBoundingClientRect();
+  tipAt(e || { pageX: b.left + scrollX + v.px(i), pageY: b.top + scrollY }, v.tip(i));
+}
+for (const id of ["curve", "roll"]) {
+  const svg = $(id), hide = () => { hideTip(); views[id].hair.setAttribute("visibility", "hidden"); };
+  const move = e => {
+    const v = views[id], x = e.clientX - svg.getBoundingClientRect().left; let best = 0;
+    for (let i = 1; i < v.n; i++) if (Math.abs(v.px(i) - x) < Math.abs(v.px(best) - x)) best = i;
+    show(id, best, e);
+  };
+  svg.addEventListener("pointermove", move); svg.addEventListener("pointerdown", move);
+  svg.addEventListener("pointerleave", hide); svg.addEventListener("blur", hide);
+  svg.addEventListener("focus", () => { if (svg.matches(":focus-visible")) show(id, views[id].i); });
+  svg.addEventListener("keydown", e => {
+    const step = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
+    if (step) { e.preventDefault(); show(id, views[id].i + step); }
+  });
+}
+function curve() {
+  const s = pair(), c = s.curve, span = Math.log(CURVE[0] / CURVE.at(-1)), at = q => Math.log(CURVE[0] / q) / span;
+  $("curveNote").textContent = `Crashes get rarer from left to right. The t copula's line levels off at ` +
+    `${pct(s.tail_dependence)}, its tail dependence. The Gaussian line keeps sinking towards zero. The shaded band is ` +
+    `the 95% range for what happened; it widens because rare crashes leave few days to count.`;
+  legend($("curveLegend"), [...SERIES.map(([, l, col]) => [l, col]), ["95% range", "--ink", true]]);
+  lineChart("curve", { n: CURVE.length, x: i => at(CURVE[i]), top: 1, band: [c.low, c.high],
+    lines: SERIES.map(([k, , col]) => [c[k], col]),
+    xticks: [[0, "worst 10%"], [at(.05), "5%"], [at(.02), "2%"], [at(.01), "1%"], [at(.005), "0.5%"], [1, "0.25%"]]
+      .filter((_, i) => $("curve").clientWidth > 520 || i % 2 === 1 || i === 0).filter((_, i) => $("curve").clientWidth > 520 || i !== 1),
+    tip: i => [`Worst ${pct(CURVE[i], 2)} of days`, ...SERIES.map(([k, l, col]) => keyRow(col, pct(c[k][i]), l)),
+      `95% range ${pct(c.low[i])} to ${pct(c.high[i])}`] });
+  fill($("curveTable"), ["Crash size", "What happened", "95% range", "Gaussian copula", "t copula"],
+    CURVE.map((q, i) => ["worst " + pct(q, 2), pct(c.observed[i]), `${pct(c.low[i])} to ${pct(c.high[i])}`, pct(c.gaussian[i]), pct(c.t[i])]));
+}
+function roll() {
+  const f = pair().fits, n = f.length, dates = D.refits, seen = {};
+  dates.forEach((d, i) => { const y = d.slice(0, 4); if (+y % 4 === 0 && !(y in seen)) seen[y] = i / (n - 1); });
+  legend($("rollLegend"), [["t copula", "--s1"], ["Gaussian copula", "--s2"]]);
+  lineChart("roll", { n, x: i => n > 1 ? i / (n - 1) : 0, top: 1, lines: [[f.map(() => 0), "--s2"], [f.map(r => r[3]), "--s1"]],
+    xticks: Object.entries(seen).map(([y, x]) => [x, y]),
+    tip: i => [day(dates[i]), keyRow("--s1", pct(f[i][3]), "t copula"), keyRow("--s2", "0%", "Gaussian copula"),
+      `Correlation ${f[i][1].toFixed(2)}, ${f[i][2].toFixed(1)} degrees of freedom`] });
+}
+
+// Out-of-sample -------------------------------------------------------------------------------
+function test() {
+  const P = V().pooled, r = c => c.co_crash;
+  const c = P.counts[level()];
+  const side = k => r(c)[k].p_value < .05 ? (r(c)[k].rate < r(c).observed.rate ? "clearly too low" : "clearly too high") : "within the range of luck";
+  $("testVerdict").textContent = `Across all ${P.pairs} pairs, when one stock had one of its ${size(level())}, the other did too ` +
+    `${pct(r(c).observed.rate)} of the time. The Gaussian copula expected ${pct(r(c).gaussian.rate)}, ${side("gaussian")}. ` +
+    `The t copula expected ${pct(r(c).t.rate)}, ${side("t")}. The t copula gave the better forecast in ` +
+    `${P.pairs_score_better} of ${P.pairs} pairs.`;
+  const row = (label, both, g, t, s) => [label, whole(both), one(g), one(t),
+    ...(s ? [pct(s.observed.rate), `${pct(s.gaussian.rate)} (${p(s.gaussian.p_value)})`, `${pct(s.t.rate)} (${p(s.t.p_value)})`]
+      : ["–", "–", "–"])];
+  const own = pair().test.counts;
+  const key = pairKey($("a").value, $("b").value).replace("-", " and ");
+  fill($("test"), ["Unseen days", "Joint crashes", "Gaussian expected", "t expected", "Other crashed too", "Gaussian said", "t said"],
+    LEVELS.flatMap(q => [row(`All pairs, worst ${pct(q)}`, P.counts[q].both, P.counts[q].gaussian, P.counts[q].t, r(P.counts[q])),
+      row(`${key}, worst ${pct(q)}`, own[q].both, own[q].gaussian, own[q].t, own[q].co_crash)]));
+  $("testNote").textContent = `${day(D.test_start)} to ${day(D.as_of)}. Both copulas, and the size of return that counts as a crash, are ` +
+    `refitted each quarter on the ${whole(D.settings.window)} days before. “Other crashed too” divides out how many crashes there were, ` +
+    `so it judges only how the stocks are joined. p-values come from a block bootstrap; a small one means the copula's figure is wrong.`;
+}
+function years() {
+  const svg = $("years"), rows = pair().test.by_year[level()], W = svg.clientWidth || 900, H = 300, L = 44, R = 12, T = 10, B = 26;
+  legend($("yearLegend"), SERIES.map(([, l, c]) => [l, c]));
+  const top = Math.max(4, ...rows.flat()) * 1.05, y = v => T + (1 - v / top) * (H - T - B), step = (W - L - R) / rows.length;
+  svg.replaceChildren(); svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  const gap = [1, 2, 5, 10, 20, 50, 100].find(g => top / g <= 6) || 200;
+  for (let v = 0; v <= top; v += gap) {
+    svgNode(svg, "line", { x1: L, x2: W - R, y1: y(v), y2: y(v), stroke: "var(--rule)" });
+    svgNode(svg, "text", { x: L - 6, y: y(v) + 4, "text-anchor": "end" }, v);
+  }
+  rows.forEach(([both, g, t], i) => {
+    const x = L + i * step, w = Math.min(24, step * .6), mid = x + step / 2, h = y(0) - y(both), r = Math.min(4, h);
+    if (both) svgNode(svg, "path", { fill: "var(--muted)", d: `M${mid - w / 2} ${y(0)}v${-(h - r)}q0 ${-r} ${r} ${-r}h${w - 2 * r}q${r} 0 ${r} ${r}v${h - r}z` });
+    for (const [v, c] of [[g, "--s2"], [t, "--s1"]])
+      svgNode(svg, "line", { x1: x + 2, x2: x + step - 2, y1: y(v), y2: y(v), stroke: `var(${c})`, "stroke-width": 2 });
+    if (step > 34 || D.test_years[i] % 4 === 0)
+      svgNode(svg, "text", { x: mid, y: H - 6, "text-anchor": "middle" }, D.test_years[i]);
+    const hit = svgNode(svg, "rect", { x, y: T, width: step, height: H - T - B, fill: "transparent" });
+    hit.addEventListener("pointermove", e => tipAt(e, [String(D.test_years[i]), keyRow("--muted", both, "joint crashes"),
+      keyRow("--s2", one(g), "Gaussian expected"), keyRow("--s1", one(t), "t expected")]));
+    hit.addEventListener("pointerleave", hideTip);
+  });
+  $("yearLegend").querySelector("i").style.borderColor = "var(--muted)";
+}
+
+// Every pair ----------------------------------------------------------------------------------
+function map() {
+  const svg = $("map"), cell = 46, L = 46, T = 24, W = L + N * cell, H = T + N * cell;
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`); svg.style.minWidth = "520px"; svg.replaceChildren();
+  const S = D.stocks.map(s => s.symbol), low = rgb(css("--surface")), high = rgb(css("--s1"));
+  const all = Object.values(V().pairs).map(s => s.tail_dependence), max = Math.max(...all);
+  const now = pairKey($("a").value, $("b").value);
+  S.forEach((s, i) => {
+    svgNode(svg, "text", { x: L - 6, y: T + (i + .5) * cell + 4, "text-anchor": "end" }, s);
+    svgNode(svg, "text", { x: L + (i + .5) * cell, y: 16, "text-anchor": "middle" }, s);
+    S.forEach((o, j) => {
+      if (i === j) return;
+      const d = V().pairs[pairKey(s, o)], v = d.tail_dependence, fillColor = mix(low, high, v / max * .8);
+      const rect = svgNode(svg, "rect", { x: L + j * cell + 1, y: T + i * cell + 1, width: cell - 2, height: cell - 2, rx: 3,
+        fill: `rgb(${fillColor})`, stroke: pairKey(s, o) === now ? "var(--ink)" : "none", "stroke-width": 2 });
+      const label = svgNode(svg, "text", { x: L + (j + .5) * cell, y: T + (i + .5) * cell + 4, "text-anchor": "middle", "pointer-events": "none" }, pct(v));
+      label.style.fill = "var(--ink)";
+      rect.addEventListener("pointermove", e => tipAt(e, [`${NAME[s]} and ${NAME[o]}`, keyRow("--s1", pct(v), "tail dependence"),
+        `Correlation ${d.rho_gaussian.toFixed(2)}`]));
+      rect.addEventListener("pointerleave", hideTip);
+      rect.addEventListener("click", () => { $("a").value = s; $("b").value = o; last = [s, o]; hideTip(); draw(); });
+    });
+  });
+}
+
+function draw() { counts(); squares(); curve(); test(); years(); roll(); map(); }
+for (const s of D.stocks) for (const id of ["a", "b"]) $(id).add(new Option(`${s.name} (${s.symbol})`, s.symbol));
+$("a").value = D.stocks[0].symbol; $("b").value = D.stocks[1].symbol;
+for (const q of LEVELS) $("q").add(new Option(size(q), q));
+$("q").value = LEVELS.at(-1);
+$("intro").textContent = `${N} large US stocks, ${day(D.sample_start)} to ${day(D.as_of)}.`;
+let last = [$("a").value, $("b").value];
+for (const id of ["a", "b"]) $(id).addEventListener("change", () => {
+  if ($("a").value === $("b").value) $(id === "a" ? "b" : "a").value = last[id === "a" ? 0 : 1]; // swap
+  draw();
+});
+for (const id of ["a", "b", "q", "version"]) $(id).addEventListener("change", () => { last = [$("a").value, $("b").value]; });
+$("q").addEventListener("change", draw); $("version").addEventListener("change", draw);
+$("zoom").addEventListener("change", squares);
+$("again").addEventListener("click", () => { seed++; squares(); });
+let timer;
+addEventListener("resize", () => { clearTimeout(timer); timer = setTimeout(() => { curve(); years(); roll(); }, 100); });
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", draw);
+draw();
+</script>
+</body>
+</html>
